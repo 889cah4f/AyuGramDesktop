@@ -72,7 +72,7 @@ constexpr auto kBounceDuration = crl::time(400);
 		}
 		const auto peer = history->peer;
 		if (peer->isBroadcast()
-			&& (history->unreadCount() > 0)
+			&& (history->displayedUnreadCount() > 0)
 			&& !history->useTopPromotion()
 			&& peer->computeUnavailableReason().isEmpty()) {
 			return history;
@@ -1044,7 +1044,9 @@ void PullToNextChannel::pushIndicator() {
 }
 
 bool PullToNextChannel::hintVisible() const {
-	return _holding && (_pull > 0.);
+	return _holding
+		&& (_parent->height() > _scroll->y() + _scroll->height())
+		&& (_pull > 0.);
 }
 
 void PullToNextChannel::updateGeometry() {

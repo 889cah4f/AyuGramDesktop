@@ -491,6 +491,23 @@ void AddAyuGramActions(PeerData *peerData,
 						}
 					},
 					firstOnly ? &st::menuIconUnmute : &st::menuIconMute);
+				const auto &settings = AyuSettings::getInstance();
+				const auto bot = peerData->asUser();
+				if (bot && bot->isBot() && settings.disableBotWidgets()) {
+					const auto allowed = settings.isWidgetAllowed(dialogId);
+					addAction(
+						allowed
+							? tr::ayu_ContextWidgetsForbid(tr::now)
+							: tr::ayu_ContextWidgetsAllow(tr::now),
+						[=] {
+							if (allowed) {
+								AyuSettings::getInstance().removeWidgetAllowedDialog(dialogId);
+							} else {
+								AyuSettings::getInstance().addWidgetAllowedDialog(dialogId);
+							}
+						},
+						&st::menuIconBot);
+				}
 			}
 		},
 	});
@@ -1147,7 +1164,7 @@ void AddCopyChatLogAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 				entries.push_back({ item, nullptr });
 			}
 			TextUtilities::SetClipboardText(
-				HistorySelectedItemsText(entries, true));
+				HistorySelectedItemsTextParts(entries, true).composed());
 		},
 		&st::menuIconCopy);
 }
@@ -1174,7 +1191,7 @@ void AddBurnAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 					item->markContentsRead();
 				}).send();
 		},
-		&st::menuIconTTLAny);
+		&st::menuIconTTL);
 }
 
 void AddCreateFilterAction(not_null<Ui::PopupMenu*> menu,

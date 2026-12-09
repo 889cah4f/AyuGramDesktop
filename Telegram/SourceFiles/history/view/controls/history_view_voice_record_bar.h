@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/audio/media_audio_capture_common.h"
 #include "ui/controls/round_video_recorder.h"
 #include "ui/effects/animations.h"
+#include "ui/layers/box_content.h"
 #include "ui/round_rect.h"
 #include "ui/rp_widget.h"
 
@@ -98,7 +99,6 @@ public:
 	[[nodiscard]] rpl::producer<Error> errors() const;
 
 	void requestToSendWithOptions(Api::SendOptions options);
-	void sendListenData(Api::SendOptions options);
 
 	void setStartRecordingFilter(FilterCallback &&callback);
 	void setTTLFilter(FilterCallback &&callback);
@@ -149,7 +149,7 @@ private:
 
 	void startRecording();
 	void prepareOnSendPress();
-	void applyListenTrimForResume(Fn<void()> done);
+	void applyListenTrimForResume();
 	void clearResumePrefix();
 	void clearResumeState();
 	void setupResumePrefixFromCurrentData();
@@ -167,7 +167,6 @@ private:
 	[[nodiscard]] float64 showListenAnimationRatio() const;
 	[[nodiscard]] float64 activeAnimationRatio() const;
 
-	void computeAndSetLockProgress(QPoint globalPos);
 	[[nodiscard]] float64 calcLockProgress(QPoint globalPos);
 
 	[[nodiscard]] bool peekTTLState() const;
@@ -214,7 +213,7 @@ private:
 
 	base::unique_qptr<QObject> _keyFilterInRecordingState;
 
-	bool _warningShown = false;
+	Ui::BoxPointer _discardBox;
 	bool _pauseInsteadSend = false;
 
 	rpl::variable<bool> _recording = false;

@@ -18,15 +18,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_custom_emoji.h"
 #include "dialogs/dialogs_main_list.h"
 #include "dialogs/ui/dialogs_layout.h"
-#include "core/application.h"
-#include "core/core_settings.h"
 #include "apiwrap.h"
 #include "api/api_unread_things.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_unread_things.h"
 #include "history/view/history_view_item_preview.h"
-#include "history/view/history_view_chat_section.h"
+#include "history/view/history_view_list_widget.h"
 #include "main/main_session.h"
 #include "base/unixtime.h"
 #include "ui/painter.h"
@@ -36,6 +34,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_dialogs.h"
 
 #include <QtSvg/QSvgRenderer>
+
+// AyuGram includes
+#include "ayu/features/filters/filters_unread.h"
+
 
 namespace Data {
 namespace {
@@ -188,15 +190,6 @@ int32 ForumGeneralIconColor(const QColor &color) {
 		| (uint32(color.alpha() == 255 ? 0 : color.alpha()) << 24));
 }
 
-QColor ParseForumGeneralIconColor(int32 value) {
-	const auto alpha = uint32(value) >> 24;
-	return QColor(
-		(value >> 16) & 0xFF,
-		(value >> 8) & 0xFF,
-		value & 0xFF,
-		alpha ? alpha : 255);
-}
-
 QString TopicIconEmojiEntity(TopicIconDescriptor descriptor) {
 	return IsForumGeneralIconTitle(descriptor.title)
 		? u"topic_general:"_q + QString::number(uint32(descriptor.colorId))
@@ -339,6 +332,12 @@ bool ForumTopic::canTogglePinned() const {
 	return !creating() && peer()->canManageTopics();
 }
 
+bool ForumTopic::dying() const {
+	const auto botGeneral = isGeneral() && peer()->isBot();
+	return (peer()->forum() != _forum)
+		|| (!botGeneral && _forum->topicDeleted(_rootId));
+}
+
 bool ForumTopic::creating() const {
 	return _forum->creating(_rootId);
 }
@@ -353,7 +352,8 @@ void ForumTopic::setRealRootId(MsgId realId) {
 	if (_rootId != realId) {
 		_rootId = realId;
 		_lastKnownServerMessageId = realId;
-		_replies = std::make_shared<RepliesList>(history(), _rootId);
+		_replies = std::make_shared<RepliesList>(history(), _rootId, this);
+		_replies->markJustCreated();
 		if (_sendActionPainter) {
 			_sendActionPainter->setTopic(nullptr);
 		}
@@ -383,6 +383,49 @@ void ForumTopic::subscribeToUnreadChanges() {
 			previous.value_or(0),
 			previous.has_value()));
 	}, _lifetime);
+
+	_replies->unreadCountValue(
+	) | rpl::on_next([=](std::optional<int> value) {
+		const auto till = _replies->inboxReadTillId();
+		auto now = _hiddenUnread;
+		if (value && !*value) {
+			now.clear();
+		}
+		while (!now.empty() && now.front() <= till) {
+			now.erase(begin(now));
+		}
+		setHiddenUnread(std::move(now));
+	}, _lifetime);
+}
+
+int ForumTopic::hiddenUnreadCount() const {
+	return int(_hiddenUnread.size());
+}
+
+void ForumTopic::setHiddenUnread(base::flat_set<MsgId> ids) {
+	if (_hiddenUnread == ids) {
+		return;
+	}
+	{
+		const auto notifier = unreadStateChangeNotifier(folderKnown());
+		_hiddenUnread = std::move(ids);
+	}
+	_forum->recentTopicsInvalidate(this);
+	updateChatListEntry();
+}
+
+void ForumTopic::trackHiddenUnread(not_null<HistoryItem*> item) {
+	const auto hide = item->unread(this) && FiltersUnread::hidden(item);
+	if (hide == _hiddenUnread.contains(item->id)) {
+		return;
+	}
+	auto now = _hiddenUnread;
+	if (hide) {
+		now.emplace(item->id);
+	} else {
+		now.remove(item->id);
+	}
+	setHiddenUnread(std::move(now));
 }
 
 void ForumTopic::readTillEnd() {
@@ -407,6 +450,7 @@ void ForumTopic::applyTopic(const MTPDforumTopic &data) {
 
 	applyIsMy(data.is_my());
 	setClosed(data.is_closed());
+	setHidden(data.is_hidden());
 
 	if (!min) {
 		owner().setPinnedFromEntryList(this, data.is_pinned());
@@ -646,7 +690,7 @@ void ForumTopic::paintUserpic(
 			const auto size = Data::FrameSizeFromTag(tag) / ratio;
 			position = QPoint(
 				(context.width - size) / 2,
-				(st->height - size) / 2);
+				(st::defaultDialogRow.height - size) / 2);
 		}
 		_icon->paint(p, {
 			.textColor = (context.active
@@ -668,7 +712,7 @@ void ForumTopic::paintUserpic(
 		if (context.narrow) {
 			position = QPoint(
 				(context.width - size) / 2,
-				(st->height - size) / 2);
+				(st::defaultDialogRow.height - size) / 2);
 		} else {
 			const auto esize = st::emojiSize;
 			const auto shift = (esize - size) / 2;
@@ -790,7 +834,9 @@ void ForumTopic::applyTitle(const QString &title) {
 	_title = title;
 	invalidateTitleWithIcon();
 	_defaultIcon = QImage();
+	const auto oldFirstLetters = base::take(_titleFirstLetters);
 	indexTitleParts();
+	_list->indexed()->entryNameChanged(FilterId(), this, oldFirstLetters);
 	updateChatListEntry();
 	session().changes().topicUpdated(this, UpdateFlag::Title);
 }
@@ -832,6 +878,8 @@ int32 ForumTopic::colorId() const {
 void ForumTopic::applyColorId(int32 colorId) {
 	if (_colorId != colorId) {
 		_colorId = colorId;
+		_defaultIcon = QImage();
+		updateChatListEntry();
 		session().changes().topicUpdated(this, UpdateFlag::ColorId);
 	}
 }
@@ -867,6 +915,11 @@ void ForumTopic::maybeSetLastMessage(not_null<HistoryItem*> item) {
 }
 
 void ForumTopic::applyItemRemoved(MsgId id) {
+	if (_hiddenUnread.contains(id)) {
+		auto now = _hiddenUnread;
+		now.remove(id);
+		setHiddenUnread(std::move(now));
+	}
 	if (const auto lastItem = lastMessage()) {
 		if (lastItem->id == id) {
 			_lastMessage = std::nullopt;
@@ -929,6 +982,7 @@ Dialogs::UnreadState ForumTopic::unreadStateFor(
 		bool known) const {
 	auto result = Dialogs::UnreadState();
 	const auto muted = this->muted();
+	count = std::max(count - hiddenUnreadCount(), 0);
 	result.messages = count;
 	result.chats = count ? 1 : 0;
 	result.mentions = unreadMentions().has() ? 1 : 0;

@@ -57,7 +57,6 @@ class Forum;
 [[nodiscard]] QString ForumGeneralIconTitle();
 [[nodiscard]] bool IsForumGeneralIconTitle(const QString &title);
 [[nodiscard]] int32 ForumGeneralIconColor(const QColor &color);
-[[nodiscard]] QColor ParseForumGeneralIconColor(int32 value);
 
 struct TopicIconDescriptor {
 	QString title;
@@ -108,6 +107,7 @@ public:
 	[[nodiscard]] bool canToggleClosed() const;
 	[[nodiscard]] bool canTogglePinned() const;
 	[[nodiscard]] bool canDelete() const;
+	[[nodiscard]] bool dying() const;
 
 	[[nodiscard]] bool closed() const;
 	void setClosed(bool closed);
@@ -164,6 +164,9 @@ public:
 	void applyMaybeLast(not_null<HistoryItem*> item);
 	void applyItemAdded(not_null<HistoryItem*> item);
 	void applyItemRemoved(MsgId id);
+	void trackHiddenUnread(not_null<HistoryItem*> item);
+	void setHiddenUnread(base::flat_set<MsgId> ids);
+	[[nodiscard]] int hiddenUnreadCount() const;
 	void maybeSetLastMessage(not_null<HistoryItem*> item);
 
 	[[nodiscard]] PeerNotifySettings &notify() {
@@ -246,6 +249,8 @@ private:
 	std::optional<HistoryItem*> _lastServerMessage;
 	std::optional<HistoryItem*> _chatListMessage;
 	base::flat_set<FullMsgId> _requestedGroups;
+
+	base::flat_set<MsgId> _hiddenUnread;
 
 	rpl::lifetime _lifetime;
 

@@ -55,6 +55,7 @@ include(cmake/validate_d3d_compiler.cmake)
 include(cmake/target_prepare_qrc.cmake)
 
 include(cmake/options.cmake)
+
 include(cmake/external/qt/package.cmake)
 
 set(desktop_app_skip_libs
@@ -63,4 +64,7 @@ set(desktop_app_skip_libs
 )
 
 add_subdirectory(cmake)
+if (WIN32)
+    target_link_libraries(external_ffmpeg INTERFACE mfuuid)
+endif()
 add_subdirectory(Telegram)
