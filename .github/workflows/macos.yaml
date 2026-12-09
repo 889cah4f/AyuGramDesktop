@@ -79,6 +79,18 @@ jobs:
           print(new_mac)
           PY
 
+      - name: Relax yanked serde pin (wallet-engine)
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          f = pathlib.Path('tdesktop/Telegram/build/prepare/prepare.py')
+          s = f.read_text()
+          old = "cargo add --path ../wallet-engine"
+          new = "sed -i '' 's/=1\\.0\\.229/1.0.229/g' ../wallet-engine/Cargo.toml\n    " + old
+          assert s.count(old) == 1
+          f.write_text(s.replace(old, new, 1))
+          PY
+
       - name: Libraries
         timeout-minutes: 300
         run: ./tdesktop/Telegram/build/prepare/mac.sh silent
