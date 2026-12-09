@@ -91,6 +91,10 @@ jobs:
           f.write_text(s.replace(old, new, 1))
           PY
 
+      - name: Re-clone pruned Rust sources
+        run: |
+          rm -f Libraries/cache_keys/tlottie Libraries/cache_keys/wallet-engine
+
       - name: Libraries
         timeout-minutes: 300
         run: ./tdesktop/Telegram/build/prepare/mac.sh silent
@@ -98,7 +102,7 @@ jobs:
       - name: Trim libraries
         if: always()
         run: |
-          find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
+          find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
 
       - name: Save libraries cache
         if: always() && steps.libs-cache.outputs.cache-hit != 'true'
