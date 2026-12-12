@@ -1,12 +1,8 @@
 name: macOS build
-
-on:
-  workflow_dispatch:
-
+on: workflow_dispatch
 concurrency:
   group: macos-build
   cancel-in-progress: false
-
 jobs:
   build:
     runs-on: macos-15-intel
@@ -31,11 +27,30 @@ jobs:
           brew install automake libtool meson nasm ninja pkg-config gnu-tar
           sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
           sudo mdutil -a -i off
-          for app in /Applications/Xcode*.app; do 
-            [[ "$app" == *26.3* ]] || sudo rm -rf "$app"
-          done
+          for app in /Applications/Xcode*.app; do [[ "$app" == *26.3* ]] || sudo rm -rf "$app"; done
           sudo rm -rf /Library/Developer/CoreSimulator/* "$HOME/Library/Developer/CoreSimulator"/* "$HOME/Library/Android" /usr/local/lib/android
           df -h /
+
+      - name: Preflight - SDK minimum deployment target
+        run: |
+          SDK_PATH=$(xcrun --sdk macosx --show-sdk-path 2>/dev/null)
+          echo "SDK path: $SDK_PATH"
+          PLIST="$SDK_PATH/SDKSettings.plist"
+          if [ -f "$PLIST" ]; then
+            SDK_MIN=$(/usr/libexec/PlistBuddy -c "Print :SupportedTargets:macosx:MinimumDeploymentTarget" "$PLIST" 2>/dev/null)
+            echo "SDK MinimumDeploymentTarget: ${SDK_MIN:-<not found>}"
+            if [ -n "$SDK_MIN" ]; then
+              if [ "$(printf '%s\n' "$SDK_MIN" "10.15" | sort -V | tail -n1)" != "10.15" ]; then
+                echo "FAIL: SDK minimum ($SDK_MIN) is newer than 10.15 - the standard path cannot produce a Catalina-compatible binary."
+                exit 1
+              fi
+              echo "OK: SDK can target 10.15."
+            else
+              echo "WARNING: could not read MinimumDeploymentTarget; proceeding."
+            fi
+          else
+            echo "WARNING: SDKSettings.plist not found; proceeding."
+          fi
 
       - name: Restore libraries cache
         id: libs-cache
@@ -44,10 +59,10 @@ jobs:
           path: |
             Libraries
             ThirdParty
-          key: macOS-libs-${{ hashFiles('tdesktop/Telegram/build/prepare/prepare.py', 'tdesktop/Telegram/build/qt_version.py') }}
-          restore-keys: macOS-libs-
+          key: macOS-libs-v2-${{ hashFiles('tdesktop/Telegram/build/prepare/prepare.py', 'tdesktop/Telegram/build/qt_version.py') }}
+          restore-keys: macOS-libs-v2-
 
-      - name: Build libjxl per-arch and combine (universal, no cross-arch -march)
+      - name: Build libjxl per-arch and combine
         run: |
           python3 - <<'PY'
           import pathlib
@@ -74,9 +89,7 @@ jobs:
               cp -R out.x86_64/lib/pkgconfig "$USED_PREFIX/lib/" || true
               cp -R out.x86_64/lib/cmake "$USED_PREFIX/lib/" || true
           '''
-          s = s[:m] + new_mac + s[e:]
-          f.write_text(s)
-          print(new_mac)
+          f.write_text(s[:m] + new_mac + s[e:])
           PY
 
       - name: Relax yanked serde pin (wallet-engine)
@@ -91,10 +104,6 @@ jobs:
           f.write_text(s.replace(old, new, 1))
           PY
 
-      - name: Re-clone pruned Rust sources
-        run: |
-          rm -f Libraries/cache_keys/tlottie Libraries/cache_keys/wallet-engine Libraries/cache_keys/tdesktop_rust
-
       - name: Libraries
         timeout-minutes: 300
         run: ./tdesktop/Telegram/build/prepare/mac.sh silent
@@ -102,10 +111,33 @@ jobs:
       - name: Trim libraries
         if: always()
         run: |
-          find Libraries '(' '(' ! '(' -path '*/local/*' -o -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/cache_keys/*' -o -path '*/patches/*' ')' -type f ')' -o -empty ')' -delete
+          find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/local/*' -o -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
+
+      - name: Verify libraries
+        id: verify-libs
+        if: always()
+        run: |
+          missing=0
+          check() { if [ -e "$1" ]; then echo "ok   $1"; else echo "MISSING   $1"; missing=1; fi; }
+          check Libraries/local/src/wallet_engine/wallet_engine.cpp
+          check Libraries/local/lib/libtdesktop_rust.a
+          check Libraries/local/lib/libjxl.a
+          check Libraries/local/lib/libhwy.a
+          check Libraries/local/lib/libbrotlidec.a
+          check Libraries/local/lib/libssl.a
+          check Libraries/tlottie/Cargo.toml
+          check Libraries/wallet-engine/Cargo.toml
+          check Libraries/local/Qt-6.12.0
+          check Libraries/ffmpeg
+          if [ -e Libraries/local/lib/libjxl.a ]; then
+            lipo -info Libraries/local/lib/libjxl.a | grep -q x86_64 || { echo "libjxl missing x86_64 slice"; missing=1; }
+            lipo -info Libraries/local/lib/libjxl.a | grep -q arm64 || { echo "libjxl missing arm64 slice"; missing=1; }
+          fi
+          if [ "$missing" = 1 ]; then echo "VERIFY FAILED - cache will not be saved"; exit 1; fi
+          echo "VERIFY OK"
 
       - name: Save libraries cache
-        if: always() && steps.libs-cache.outputs.cache-hit != 'true'
+        if: steps.verify-libs.outcome == 'success' && steps.libs-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -119,7 +151,6 @@ jobs:
           ./configure.sh \
             -D CMAKE_CONFIGURATION_TYPES=Release \
             -D DESKTOP_APP_MAC_ARCH=x86_64 \
-            -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
             -D TDESKTOP_API_ID=2040 \
             -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627
           cmake --build ../out --config Release --parallel
@@ -128,11 +159,12 @@ jobs:
         run: |
           cd tdesktop/out/Release
           lipo -info AyuGram.app/Contents/MacOS/AyuGram
-          otool -l AyuGram.app/Contents/MacOS/AyuGram | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX'
-          strip AyuGram.app/Contents/MacOS/AyuGram
           ditto -c -k --sequesterRsrc --keepParent AyuGram.app "$GITHUB_WORKSPACE/AyuGram.zip"
+          otool -l AyuGram.app/Contents/MacOS/AyuGram | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' || true
+          strip AyuGram.app/Contents/MacOS/AyuGram
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: AyuGram-macOS-x86_64
           path: AyuGram.zip
